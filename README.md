@@ -92,6 +92,49 @@ Using a basic dataframe with lat/lng coordinates:
     N208518546   51   15       0.219428
 ```
 
+Using a geodataframe with polygon geometry:
+```
+> import geopandas as gpd
+> from shapely.geometry import box, LineString
+>
+> polygons = gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)], crs="epsg:4326")
+```
+* Fill each polygon with the resolution 4 cells whose centroid it contains, one row per cell:
+```
+> polygons.rhp.polyfill(4, explode=True)
+                                  geometry rhp_polyfill
+    0  POLYGON ((1 0, 1 1, 0 1, 0 0, 1 0))        Q3330
+```
+* Cover each polygon instead, keeping every cell that meets it. `containment` is `"center"` by default; `"full"` keeps only the cells that lie wholly within the polygon and `"overlapping"` keeps every cell that meets it:
+```
+> polygons.rhp.polyfill(4, explode=True, containment="overlapping")
+                                  geometry rhp_polyfill
+    0  POLYGON ((1 0, 1 1, 0 1, 0 0, 1 0))        Q3330
+    0  POLYGON ((1 0, 1 1, 0 1, 0 0, 1 0))        P5555
+    0  POLYGON ((1 0, 1 1, 0 1, 0 0, 1 0))        Q3333
+    0  POLYGON ((1 0, 1 1, 0 1, 0 0, 1 0))        P5552
+```
+* With `compress=True`, complete groups of sibling cells are replaced by their parent, as far up as they go. `min_res` stops that at a chosen resolution: `polygons.rhp.polyfill(7, compress=True)` returns cells at resolutions 5 to 7 here, and `polygons.rhp.polyfill(7, compress=True, min_res=6)` returns none coarser than resolution 6.
+
+`polyfill_resample` takes the same `containment` and `min_res` arguments.
+
+Using a geodataframe with line geometry:
+```
+> lines = gpd.GeoDataFrame(geometry=[LineString([(-20, 35), (60, 52)])], crs="epsg:4326")
+```
+* List the resolution 1 cells each line passes through, in order. Segments are straight in longitude-latitude space by default:
+```
+> lines.rhp.linetrace(1)
+                         geometry     rhp_linetrace
+    0  LINESTRING (-20 35, 60 52)  [P2, Q0, N2, N1]
+```
+* Trace the shortest path on the ellipsoid between each pair of vertices instead, with `line="geodesic"`. The other values are `"plate_carree"`, the default behaviour, and `"plane"`, which reads the coordinates as planar rHEALPix x and y:
+```
+> lines.rhp.linetrace(1, line="geodesic")
+                         geometry rhp_linetrace
+    0  LINESTRING (-20 35, 60 52)  [P2, N2, N1]
+```
+
 ## Running Tests
 rhppandas uses pytest as its test framework. Make sure that your environment includes both `environment.yml` and `environment-dev.yml` and is activated. Then type `pytest` in a shell with the active conda environment.
 

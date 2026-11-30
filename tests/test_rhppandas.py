@@ -636,6 +636,58 @@ class TestPolyfill:
         assert len(result) == 3
         assert set(result[COLUMNS["polyfill"]]) == expected_indices
 
+    def test_polyfill_containment(self, basic_geodataframe_polygon):
+        def cells(containment):
+            result = basic_geodataframe_polygon.rhp.polyfill(5, containment=containment)
+            return result.iloc[0][COLUMNS["polyfill"]]
+
+        full, center, overlapping = cells("full"), cells("center"), cells("overlapping")
+        assert full == {"Q33306", "Q33307", "Q33330", "Q33331"}
+        assert len(center) == 9
+        assert len(overlapping) == 16
+        assert full < center < overlapping
+
+    def test_polyfill_containment_default_is_center(self, basic_geodataframe_polygon):
+        default = basic_geodataframe_polygon.rhp.polyfill(5)
+        center = basic_geodataframe_polygon.rhp.polyfill(5, containment="center")
+        assert_geodataframe_equal(default, center)
+
+    def test_polyfill_containment_invalid(self, basic_geodataframe_polygon):
+        with pytest.raises(ValueError, match="containment"):
+            basic_geodataframe_polygon.rhp.polyfill(5, containment="touching")
+
+    def test_polyfill_min_res(self, basic_geodataframe_polygon):
+        def resolutions(min_res):
+            result = basic_geodataframe_polygon.rhp.polyfill(
+                7, compress=True, min_res=min_res
+            )
+            cells = result.iloc[0][COLUMNS["polyfill"]]
+            return {rhp_py.rhp_get_resolution(cell) for cell in cells}
+
+        # Unbounded, compression reaches resolution 5 for this polygon
+        assert min(resolutions(0)) == 5
+        assert min(resolutions(6)) == 6
+        assert resolutions(7) == {7}
+
+    def test_polyfill_min_res_same_coverage(self, basic_geodataframe_polygon):
+        uncompressed = basic_geodataframe_polygon.rhp.polyfill(7)
+        compressed = basic_geodataframe_polygon.rhp.polyfill(
+            7, compress=True, min_res=6
+        )
+        expanded = {
+            cell
+            for cell in uncompressed.iloc[0][COLUMNS["polyfill"]]
+            if any(
+                cell.startswith(coarse)
+                for coarse in compressed.iloc[0][COLUMNS["polyfill"]]
+            )
+        }
+        assert expanded == uncompressed.iloc[0][COLUMNS["polyfill"]]
+
+    def test_polyfill_min_res_invalid(self, basic_geodataframe_polygon):
+        with pytest.raises(ValueError, match="min_res"):
+            basic_geodataframe_polygon.rhp.polyfill(5, min_res=6)
+
 
 class TestCellArea:
     def test_cell_area(self, indexed_dataframe):
@@ -695,6 +747,33 @@ class TestLinetrace:
         assert len(short.iloc[0][COLUMNS["linetrace"]]) < len(
             long.iloc[0][COLUMNS["linetrace"]]
         )
+
+    def test_linetrace_line_semantics(self):
+        geom = LineString([(-20, 35), (60, 52)])
+        gdf = gpd.GeoDataFrame(geometry=[geom], crs="epsg:4326")
+
+        def cells(**kwargs):
+            return gdf.rhp.linetrace(1, **kwargs).iloc[0][COLUMNS["linetrace"]]
+
+        assert cells() == ["P2", "Q0", "N2", "N1"]
+        assert cells(line="plate_carree") == cells()
+        # The geodesic passes north of the plate carree line and misses Q0
+        assert cells(line="geodesic") == ["P2", "N2", "N1"]
+
+    def test_linetrace_geodesic_crosses_antimeridian(self):
+        geom = LineString([(179, -40), (-179, -41)])
+        gdf = gpd.GeoDataFrame(geometry=[geom], crs="epsg:4326")
+        geodesic = gdf.rhp.linetrace(2, line="geodesic")
+        wrapped = gdf.rhp.linetrace(2, wrap_antimeridian=True)
+        assert geodesic.iloc[0][COLUMNS["linetrace"]] == ["R88", "O66"]
+        assert (
+            geodesic.iloc[0][COLUMNS["linetrace"]]
+            == wrapped.iloc[0][COLUMNS["linetrace"]]
+        )
+
+    def test_linetrace_line_invalid(self, basic_geodataframe_linestring):
+        with pytest.raises(ValueError, match="line must be one of"):
+            basic_geodataframe_linestring.rhp.linetrace(3, line="rhumb")
 
     def test_linetrace_with_values(self, rhp_geodataframe_with_polyline_values):
         result = rhp_geodataframe_with_polyline_values.rhp.linetrace(3)
@@ -852,6 +931,22 @@ class TestPolyfillResample:
         assert set(result.index) == expected_indices
         assert set(result["val"]) == expected_values
         assert not result["val"].isna().any()
+
+    def test_polyfill_resample_containment(self, basic_geodataframe_polygons):
+        # No resolution 2 centroid falls in either polygon, but both overlap
+        # the same two cells
+        result = basic_geodataframe_polygons.rhp.polyfill_resample(
+            2, containment="overlapping", return_geometry=False
+        )
+        assert sorted(result.index) == ["N20", "N20", "N21", "N21"]
+        assert sorted(result["index"]) == [0, 0, 1, 1]
+
+    def test_polyfill_resample_min_res(self, basic_geodataframe_polygon):
+        result = basic_geodataframe_polygon.rhp.polyfill_resample(
+            7, compress=True, min_res=6, return_geometry=False
+        )
+        resolutions = {rhp_py.rhp_get_resolution(cell) for cell in result.index}
+        assert resolutions == {6, 7}
 
     def test_polyfill_resample_uncovered_rows(self, basic_geodataframe_polygons):
         basic_geodataframe_polygons.iloc[1] = box(14, 50, 15, 53)

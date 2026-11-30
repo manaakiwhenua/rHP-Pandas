@@ -7,7 +7,7 @@ import pandas as pd
 import geopandas as gpd
 
 import rhealpixdggs.rhp_wrappers as rhp_py
-from rhealpixdggs.dggs import WGS84_003, RHEALPixDGGS
+from rhealpixdggs.dggs import WGS84_003, LineSemantics, RHEALPixDGGS
 
 from .util.const import *
 from .util.functools import wrapped_partial
@@ -253,10 +253,13 @@ class rHPAccessor:
         explode: bool = False,
         compress: bool = False,
         verbose: bool = True,
+        containment: Literal["center", "full", "overlapping"] = "center",
+        min_res: int = 0,
     ) -> AnyDataFrame:
         """
-        Adds a column 'rhp_polyfill' listing the cells where the cell centroid is
-        contained within the input (multi)polygon geometry.
+        Adds a column 'rhp_polyfill' listing the cells that fill the input
+        (multi)polygon geometry. By default these are the cells whose centroid is
+        contained within the geometry; `containment` selects a different rule.
         Relies on the dataframe having a 'geometry' column with shapely Polygon or
         MultiPolygon entries.
         ----------
@@ -272,6 +275,18 @@ class rHPAccessor:
             If True, will group cells making up a parent cell and use the address of the
             parent cell instead of the individual child addresses.
             Default: False
+        containment : str
+            Which cells count as filling the geometry:
+            "center": cells whose centroid is inside the geometry.
+            "full": cells that lie wholly within the geometry.
+            "overlapping": cells that meet the geometry in any part, so the
+            result covers the geometry.
+            Default: "center"
+        min_res : int
+            The coarsest resolution `compress` may merge cells up to, between 0
+            and `resolution`. Has no effect on the result unless `compress` is
+            True.
+            Default: 0
         """
         if verbose:
             self._crs_check_and_warn()
@@ -282,7 +297,13 @@ class rHPAccessor:
                 return None
             else:
                 return rhp_py.polyfill(
-                    row[COLUMNS["geometry"]], resolution, False, compress, verbose
+                    row[COLUMNS["geometry"]],
+                    resolution,
+                    False,
+                    compress,
+                    verbose,
+                    containment=containment,
+                    min_res=min_res,
                 )
 
         # Polyfill cell sets for each row
@@ -329,12 +350,15 @@ class rHPAccessor:
         explode: bool = False,
         wrap_antimeridian: bool = False,
         verbose: bool = True,
+        line: LineSemantics | None = None,
     ) -> AnyDataFrame:
         """An rHEALPix cell representation of a (Multi)LineString, which permits
         repeated cells, but not if they are repeated in immediate sequence.
 
-        Line segments are traced as straight lines in longitude-latitude space
-        (plate carree lines, not geodesics). By default a segment does not wrap
+        By default line segments are traced as straight lines in
+        longitude-latitude space (plate carree lines, not geodesics); set `line`
+        to "geodesic" to trace the shortest path on the ellipsoid between each
+        pair of vertices instead. By default a plate carree segment does not wrap
         around the antimeridian: a segment from longitude 179 to -179 runs the
         long way around through longitude 0. Either split lines at the
         antimeridian beforehand, or set `wrap_antimeridian` to trace segments
@@ -351,7 +375,17 @@ class rHPAccessor:
         wrap_antimeridian : bool
             If True, segments spanning more than 180 degrees of longitude are
             traced across the antimeridian instead of through longitude 0.
+            Ignored when `line` is "geodesic", which already takes the short way.
             Default: False
+        line : str
+            (Optional) The curve each pair of consecutive vertices describes:
+            "plate_carree": straight in longitude-latitude coordinates.
+            "geodesic": the shortest path on the ellipsoid. A segment between
+            antipodal points raises a ValueError.
+            "plane": straight in planar rHEALPix coordinates. This reads the
+            geometry's coordinates as planar x and y rather than as longitude
+            and latitude.
+            Default: None, which is the same as "plate_carree"
 
         Returns
         -------
@@ -371,6 +405,7 @@ class rHPAccessor:
                     plane=False,
                     verbose=verbose,
                     wrap_antimeridian=wrap_antimeridian,
+                    line=line,
                 )
 
         df = self._df
@@ -500,6 +535,8 @@ class rHPAccessor:
         return_geometry: bool = True,
         compress: bool = False,
         verbose: bool = True,
+        containment: Literal["center", "full", "overlapping"] = "center",
+        min_res: int = 0,
     ) -> AnyDataFrame:
         """Experimental as stated in h3pandas, where this function comes from.
         Currently essentially polyfill(..., explode=True) that sets the rHEALPix
@@ -516,17 +553,32 @@ class rHPAccessor:
             (Optional) Whether to compress cell groups that make up a parent cell
             into the parent, returning 1 id instead of 9.
             Default = False
+        containment : str
+            (Optional) Which cells count as filling a polygon: "center",
+            "full" or "overlapping", as for `polyfill`. With "overlapping" a
+            cell that meets more than one input polygon appears once per
+            polygon, so the resulting index can hold duplicates.
+            Default = "center"
+        min_res : int
+            (Optional) The coarsest resolution `compress` may merge cells up to.
+            Default = 0
 
         Returns
         -------
-        (Geo)DataFrame with rHEALPix cells with centroids within the input polygons.
+        (Geo)DataFrame with the rHEALPix cells that fill the input polygons: by
+        default those with centroids within them.
 
         See Also
         --------
         polyfill : rHEALPix API method upon which this method builds
         """
         result = self._df.rhp.polyfill(
-            resolution, explode=True, compress=compress, verbose=verbose
+            resolution,
+            explode=True,
+            compress=compress,
+            verbose=verbose,
+            containment=containment,
+            min_res=min_res,
         )
         uncovered_rows = result[COLUMNS["polyfill"]].isna()
         n_uncovered_rows = uncovered_rows.sum()
